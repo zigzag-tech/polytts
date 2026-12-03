@@ -205,3 +205,18 @@ class LanguageNamingTest(unittest.TestCase):
         srv = self._server()
         self.assertEqual(srv._lang_name(None), "English")
         self.assertEqual(srv._lang_name(""), "English")
+
+
+class ManagedEnginesTest(unittest.TestCase):
+    """The managed native engines (IndexTTS 2.5, Drama3) ported onto main 2026-12-04: they are
+    declared with the others but never offered by the presence probe, so a host without their
+    pinned native source cannot announce them."""
+
+    def test_they_are_declared_but_not_in_the_default_set(self):
+        import engines
+        self.assertEqual(engines.MANAGED_ENGINES, ("indextts25", "drama3"))
+        for name in engines.MANAGED_ENGINES:
+            self.assertEqual(engines.UNIT_ATTRIBUTES[name]["class"], "speech")
+            self.assertGreater(engines.FOOTPRINTS[name], 0)
+        with tempfile.TemporaryDirectory() as d:
+            self.assertFalse(set(engines.MANAGED_ENGINES) & set(engines.default_engines(Path(d))))

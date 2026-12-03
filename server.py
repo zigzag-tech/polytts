@@ -26,12 +26,13 @@ import numpy as np
 import soundfile as sf
 import uvicorn
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import Response, StreamingResponse, JSONResponse
 from pydantic import BaseModel
 
 import cache
 import pcm_cache
-from engines import FOOTPRINTS, UNIT_ATTRIBUTES, default_engines, pcm16, present_engines
+from engines import FOOTPRINTS, MANAGED_ENGINES, UNIT_ATTRIBUTES, default_engines, pcm16, present_engines
+from engines import IndexTts25Engine, Drama3Engine
 
 RUNTIME = os.environ.get("POLYTTS_RUNTIME", "mlx").lower()
 
@@ -54,7 +55,7 @@ _MISSING_ENGINES: dict = {}
 # Engines whose non-x-vector cloning path consumes the reference TRANSCRIPT,
 # so a blank ref_text cannot serve it. cosyvoice is absent deliberately: its
 # sidecar passes ref_text straight through and tolerates an empty one.
-_NEEDS_REF_TEXT = frozenset({"qwen", "dots"})
+_NEEDS_REF_TEXT = frozenset({"qwen", "dots", "drama3"})
 
 # Cap in-memory voice caches so that registering thousands of unique voices
 # cannot grow memory without bound.  Evicted voices remain on disk and are
@@ -95,6 +96,15 @@ MAX_SENTENCES_PER_GEN = {
 }
 
 app = FastAPI(title="PolyTTS Server")
+
+@app.middleware("http")
+async def owned_inference_only(request, call_next):
+    if os.environ.get("POLYTTS_MANAGED_JOBS_CONFIG") and request.url.path.rstrip("/") in {"/tts", "/tts/stream"}:
+        return JSONResponse({"detail": "This managed instance requires an owned Harmony TTS job"}, status_code=403)
+    return await call_next(request)
+
+from livestack_node import counting
+_managed_busy = counting()
 
 # Filled at startup
 model = None
@@ -216,9 +226,21 @@ if _MANAGER_PATH:
     # guess OOM'd mid-synthesis at 7.1 GB, and under-reporting is the same defect
     # that disqualified the heavier dots.tts-soar checkpoint beside polyasr.
     # See openspec/changes/add-dots-tts-engine.
-    _FOOTPRINTS = FOOTPRINTS
+    _FOOTPRINTS = dict(FOOTPRINTS)
+    # Upstream documents Q3/12 CPU expert layers as a 16GB starting profile
+    # (simulated on96GB hardware). Keep a larger18GiB declared estimate and
+    # the broker's independent reserve; never label this a measured footprint.
+    if "POLYTTS_DRAMA3_DECLARED_VRAM_GIB" in os.environ:
+        drama_budget = int(os.environ["POLYTTS_DRAMA3_DECLARED_VRAM_GIB"])
+        drama_cpu_layers = int(os.environ.get("POLYTTS_DRAMA3_CPU_EXPERT_LAYERS", "8"))
+        if not 18 <= drama_budget <= 24 or (drama_budget < 21 and drama_cpu_layers < 12):
+            raise RuntimeError("Explicit Drama3 CPU-offload/declared budget profile refused")
+        _FOOTPRINTS["drama3"] = drama_budget * 1024**3
 
     _DEFAULT_RESIDENCY = os.environ.get("POLYTTS_DEFAULT_RESIDENCY", "UNPINNED").strip().upper()
+
+    def _unit_name(name):
+        return os.environ.get("POLYTTS_DRAMA3_UNIT_KIND", "drama3") if name == "drama3" else name
 
     def _engine_unit(name, engine, pin):
         def loader():
@@ -237,7 +259,7 @@ if _MANAGER_PATH:
         # engine can be the reason a model that IS being asked for has nowhere
         # to go — SOFT_PIN only yields to something strictly more important, so
         # an idle engine outranks live demand. Unset, behaviour is unchanged.
-        return ManagedUnit(name, loader, freer,
+        return ManagedUnit(_unit_name(name), loader, freer,
                            footprint=_FOOTPRINTS.get(name, 0),
                            attributes=UNIT_ATTRIBUTES.get(name),
                            residency_policy=(getattr(ResidencyPolicy, _DEFAULT_RESIDENCY)
@@ -245,11 +267,22 @@ if _MANAGER_PATH:
 
     # An engine whose model files are absent is not a unit: advertising it let
     # the host broker evict a live model to warm a load certain to fail
-    # (zz-whitby 2026-11-21, qwen with no models/ dir).
-    _ENGINES, _MISSING_ENGINES = present_engines(default_engines(MODELS_DIR))
+    # (zz-whitby 2026-11-21, qwen with no models/ dir). The managed native engines
+    # (indextts25, drama3) are offered only where POLYTTS_ENABLED_ENGINES names them.
+    _ALL = default_engines(MODELS_DIR)
+    _enabled = set(filter(None, os.environ.get("POLYTTS_ENABLED_ENGINES", "").split(",")))
+    if "indextts25" in _enabled:
+        _ALL["indextts25"] = IndexTts25Engine()
+    if "drama3" in _enabled:
+        _ALL["drama3"] = Drama3Engine()
+    if _enabled:
+        if not _enabled <= _ALL.keys() or DEFAULT_ENGINE not in _enabled:
+            raise RuntimeError("Explicit enabled engines/default mismatch")
+        _ALL = {name: engine for name, engine in _ALL.items() if name in _enabled}
+    _ENGINES, _MISSING_ENGINES = present_engines(_ALL)
     for _name, _why in _MISSING_ENGINES.items():
         print(f"[polytts] engine {_name} not offered: {_why}", flush=True)
-    _UNITS = {n: _engine_unit(n, e, n == DEFAULT_ENGINE) for n, e in _ENGINES.items()}
+    _UNITS = {_unit_name(n): _engine_unit(n, e, n == DEFAULT_ENGINE) for n, e in _ENGINES.items()}
 
     def _gpu_call(fn):
         """Run a thunk on the single GPU executor (warm/evict from /livestack)."""
@@ -269,10 +302,13 @@ if _MANAGER_PATH:
         manager, residence = attach(app, host_id=HOST_ID, kind="polytts", units=_UNITS,
                                     idle_seconds=IDLE_EVICT_SECONDS, coload=COLOAD,
                                     gpu_call=_gpu_call, port=PORT,
-                                    in_flight=lambda: _inflight,
+                                    in_flight=lambda: _inflight + _managed_busy(),
                                     inventory=_inventory,
                                     # After the bind, never before: see startup().
-                                    preload=(lambda: _warm_manager_path()) if WARM_ON_START else None)
+                                    preload=((lambda: _warm_manager_path())
+                                             if WARM_ON_START and os.environ.get("POLYTTS_NO_PRELOAD") != "1"
+                                             else None),
+                                    device_id=os.environ.get("POLYTTS_DEVICE_ID"))
     except ImportError as exc:
         raise RuntimeError("PolyTTS requires Livestack Harmony; refusing standalone GPU residency") from exc
 
@@ -325,7 +361,7 @@ elif RUNTIME == "mlx":
         manager, residence = attach(app, host_id=HOST_ID, kind="polytts",
                                     units=_MLX_UNITS, idle_seconds=IDLE_EVICT_SECONDS,
                                     coload=True, gpu_call=_gpu_call, port=PORT,
-                                    in_flight=lambda: _inflight,
+                                    in_flight=lambda: _inflight + _managed_busy(),
                                     inventory=_inventory,
                                     # After the bind, never before: see startup().
                                     # On the GPU executor, like every other MLX call: MLX
@@ -1171,6 +1207,14 @@ class TTSRequest(BaseModel):
     # CosyVoice instruct (emotion/style) — e.g. "请用温暖的语气" or "用沉稳严肃的语调".
     # Only the cosyvoice engine honors this; ignored by qwen/voxcpm.
     instruct: str | None = None
+    # IndexTTS 2.5 native acoustic controls; duration is a factor, not seconds.
+    duration_factor: float | None = None
+    emotion_alpha: float | None = None
+    emotion_vector: list[float] | None = None
+    interval_silence_ms: int | None = None
+    max_text_tokens_per_segment: int | None = None
+    seed: int | None = None
+    drama_controls: dict | None = None
 
 
 def _generation_kwargs(req: TTSRequest) -> dict:
@@ -1186,7 +1230,8 @@ def _generation_kwargs(req: TTSRequest) -> dict:
         "cfg_value",
         "inference_timesteps",
         "denoise",
-        "instruct",
+        "instruct", "duration_factor", "emotion_alpha", "emotion_vector",
+        "interval_silence_ms", "max_text_tokens_per_segment", "seed", "drama_controls",
     )
     return {key: getattr(req, key) for key in fields if getattr(req, key) is not None}
 
@@ -1574,6 +1619,173 @@ def _refuse_if_port_taken() -> None:
         )
     finally:
         probe.close()
+
+
+def _install_owned_jobs():
+    configuration = os.environ.get("POLYTTS_MANAGED_JOBS_CONFIG")
+    if not configuration:
+        return
+    if not _MANAGER_PATH or residence is None:
+        raise RuntimeError("Managed speech requires the actual Harmony coordinator")
+    from livestack_node.tts.jobs import install_managed_tts_jobs, read_owned_speech_take
+    from livestack_node.tts.protocol import validate_request, validate_base_request
+    config = json.loads(Path(configuration).read_text())
+    import torch
+    actual_uuid = str(torch.cuda.get_device_properties(0).uuid).removeprefix("GPU-")
+    if config["cudaVisibleDevice"] == "assigned":
+        # Card-agnostic installation (livestack f5804ac7, livestack_node.installation): the
+        # card is the one Harmony's process node assigned at start, and the digest covers
+        # everything but the device identity, so it runs on either of two identical cards.
+        from livestack_node.installation import bind_device
+        bind_device(config, os.environ.get("CUDA_VISIBLE_DEVICES"), actual_uuid)
+    elif actual_uuid != config["cudaVisibleDevice"].removeprefix("GPU-"):
+        raise RuntimeError("Actual physical CUDA device differs from installed configuration")
+    if hashlib.sha256(Path(config["modelManifestPath"]).read_bytes()).hexdigest() != config["modelManifestSha256"]:
+        raise RuntimeError("Pinned model inventory changed")
+    if "drama3" in _ENGINES:
+        if config["sourceIdentity"].get("nativeSessionTask") != "tts":
+            raise RuntimeError("Installed Drama3 native TTS task identity differs")
+        actual_kinds = {"drama3": _unit_name("drama3")}
+        if config.get("engineUnitKinds") != actual_kinds or config["sourceIdentity"].get("engineUnitKinds") != actual_kinds:
+            raise RuntimeError("Installed Drama3 engine/unit identity differs")
+        owners = config.get("unconditionedOwnerIds", [])
+        if not isinstance(owners, list) or any(not isinstance(owner, str) or not owner or not any(owner.startswith(prefix) for prefix in config["allowedOwnerPrefixes"]) for owner in owners):
+            raise RuntimeError("Explicit installed unconditioned owner scopes required")
+        bindings = {"nativeLibrarySha256": "POLYTTS_DRAMA3_LIBRARY_SHA256",
+            "modelArtifactSha256": "POLYTTS_DRAMA3_MODEL_SHA256", "modelRevision": "POLYTTS_DRAMA3_MODEL_REVISION",
+            "nativeSourceCommit": "POLYTTS_DRAMA3_SOURCE_REVISION", "nativeOutputPatchSha256": "POLYTTS_DRAMA3_METADATA_PATCH_SHA256"}
+        if any(config["sourceIdentity"].get(key) != os.environ.get(variable) for key, variable in bindings.items()):
+            raise RuntimeError("Installed native Drama3 source/runtime tuple differs")
+        if "POLYTTS_DRAMA3_DECLARED_VRAM_GIB" in os.environ:
+            profile = {"cpuExpertLayers": int(os.environ["POLYTTS_DRAMA3_CPU_EXPERT_LAYERS"]),
+                "contextLength": int(os.environ["POLYTTS_DRAMA3_CONTEXT_LENGTH"]),
+                "declaredVramBytes": _FOOTPRINTS["drama3"]}
+            if config["sourceIdentity"].get("nativeSessionProfile") != profile:
+                raise RuntimeError("Installed Drama3 session/admission profile differs")
+
+    def validate(body):
+        if not isinstance(body, dict) or body.get("engine") not in {"indextts25", "drama3"} or body["engine"] not in _ENGINES:
+            raise ValueError("Explicit installed PolyTTS engine required")
+        core = {key: value for key, value in body.items() if key != "engine"}
+        if body["engine"] == "indextts25":
+            validate_request(core)
+        else:
+            validate_base_request(core, unconditioned=body.get("voiceMode") == "unconditioned")
+            if body["language"] != "en":
+                raise ValueError("This Drama3 profile qualifies English only")
+            Drama3Engine.validate_controls(body["controls"])
+        return body
+
+    def prepare(body):
+        unconditioned = body.get("voiceMode") == "unconditioned"
+        if unconditioned:
+            if body["engine"] != "drama3" or body["ownerId"] not in config.get("unconditionedOwnerIds", []):
+                raise ValueError("Installed unconditioned owner permission absent")
+            entry = {"engine": "drama3", "dir": None, "meta": {}}
+        else:
+            name, entry = _resolve_engine(body["engine"], body["voiceId"])
+            allowed = config["voices"].get(body["voiceId"])
+            if not entry or entry["engine"] != name or not allowed or allowed["sha256"] != body["referenceSha256"]:
+                raise ValueError("Installed engine/reference identity refused")
+            reference = entry["dir"] / "voice.wav"
+            if hashlib.sha256(reference.read_bytes()).hexdigest() != body["referenceSha256"]:
+                raise ValueError("Registered reference bytes changed")
+            if body["engine"] == "drama3" and hashlib.sha256(entry["meta"].get("ref_text", "").encode()).hexdigest() != allowed.get("referenceTextSha256"):
+                raise ValueError("Registered reference transcript identity changed")
+        entry = dict(entry)
+        resolved, proofs = [], []
+        if body["engine"] == "drama3":
+            for reference in body["controls"].get("history", []):
+                take, proof = read_owned_speech_take(config, body, reference)
+                resolved.append(take)
+                proofs.append(proof)
+        entry["resolvedHistory"], entry["historyProofs"] = resolved, proofs
+        return entry
+
+    def generate(engine, body, path, cancel):
+        entry = prepare(body)
+        if cancel.is_set():
+            raise InterruptedError("Cancelled before native PolyTTS synthesis")
+        c = body["controls"]
+        if body["engine"] == "indextts25":
+            kwargs = {"duration_factor": c["durationFactor"], "emotion_alpha": c["emotionAlpha"],
+                "interval_silence_ms": c["intervalSilenceMs"], "max_text_tokens_per_segment": c["maxTextTokensPerSegment"],
+                "seed": c["seed"]}
+            if "emotionVector" in c:
+                kwargs["emotion_vector"] = c["emotionVector"]
+        else:
+            kwargs = {"controls": c, "resolvedHistory": entry["resolvedHistory"],
+                "voiceMode": "unconditioned" if body.get("voiceMode") == "unconditioned" else "reference"}
+        torch.cuda.reset_peak_memory_stats()
+        try:
+            audio, sr, warnings = engine.generate_native(body["text"], body.get("voiceId"), entry["dir"], entry["meta"], body["language"], kwargs)
+        except Exception as error:
+            proof = getattr(error, "native_failure_artifact", None)
+            if proof is not None:
+                if not isinstance(proof, bytes) or len(proof) > 65536:
+                    raise RuntimeError("Bounded native failure artifact required") from error
+                (path / "failed-drama3-generation.json").write_bytes(proof)
+            raise
+        if cancel.is_set():
+            raise InterruptedError("Cancellation joined native PolyTTS synthesis")
+        target = path / "audio.wav"
+        encoding = "PCM_16" if audio.dtype == np.int16 else "FLOAT"
+        sf.write(target, audio, sr, subtype=encoding)
+        retained_artifacts = []
+        if hasattr(engine, "take_artifacts"):
+            for item in engine.take_artifacts():
+                allowed = {"drama3_take": (3, "drama3-take.json"), "drama3_generation": (8, "drama3-generation.json")}
+                if item["id"] not in allowed or item["kind"] != allowed[item["id"]][0]:
+                    raise RuntimeError("Unexpected native Drama3 artifact identity")
+                # Retain original token bytes; no code-grid repair or regeneration.
+                json.loads(item["payload"])
+                artifact_path = path / allowed[item["id"]][1]
+                artifact_path.write_bytes(item["payload"])
+                retained_artifacts.append({"name": artifact_path.name, "sha256": hashlib.sha256(item["payload"]).hexdigest(), "bytes": len(item["payload"]), "kind": item["kind"], "id": item["id"]})
+        payload = target.read_bytes()
+        return {"audio": {"sha256": hashlib.sha256(payload).hexdigest(), "bytes": len(payload),
+            "sampleRate": sr, "channels": 1, "frames": len(audio), "durationSeconds": len(audio) / sr, "encoding": encoding},
+            "model": {"engine": body["engine"], "model": engine.model_name,
+                "revision": os.environ["POLYTTS_INDEXTTS25_REVISION"] if body["engine"] == "indextts25" else os.environ["POLYTTS_DRAMA3_MODEL_REVISION"],
+                **({"quantization": "Q3_K experts/Q8_0 backbone/FP16 audio", "modelSha256": os.environ["POLYTTS_DRAMA3_MODEL_SHA256"]} if body["engine"] == "drama3" else {})},
+            "nativeRuntime": ({"implementation": "audio.cpp C ABI0.2", "librarySha256": os.environ["POLYTTS_DRAMA3_LIBRARY_SHA256"],
+                "sourceRevision": os.environ["POLYTTS_DRAMA3_SOURCE_REVISION"], "generationMetadataPatchSha256": os.environ["POLYTTS_DRAMA3_METADATA_PATCH_SHA256"], "cudaAllocationsOutsideTorchAllocator": True,
+                "cpuExpertLayers": int(os.environ.get("POLYTTS_DRAMA3_CPU_EXPERT_LAYERS", "8")),
+                "contextLength": int(os.environ.get("POLYTTS_DRAMA3_CONTEXT_LENGTH", "2048"))} if body["engine"] == "drama3" else {"implementation": "IndexTTS2.5 native PyTorch"}),
+            "historySources": entry["historyProofs"], "artifacts": retained_artifacts, "controls": c, "textSha256": hashlib.sha256(body["text"].encode()).hexdigest(),
+            "voiceMode": "unconditioned" if body.get("voiceMode") == "unconditioned" else "reference",
+            **({"referenceSha256": body["referenceSha256"],
+                "referenceTextSha256": hashlib.sha256(entry["meta"].get("ref_text", "").encode()).hexdigest()}
+                if body.get("voiceMode") != "unconditioned" else {}), "warnings": warnings,
+            "torchPeakAllocatedBytes": torch.cuda.max_memory_allocated(),
+            "torchPeakReservedBytes": torch.cuda.max_memory_reserved()}
+
+    def capabilities():
+        engines = {}
+        if "indextts25" in _ENGINES:
+            engines["indextts25"] = {"model": "IndexTeam/IndexTTS-2.5",
+                "revision": os.environ["POLYTTS_INDEXTTS25_REVISION"], "sample_rate": 22050,
+                "channels": 1, "emotion_vector": True, "emotion_text": False,
+                "duration_factor": {"min": .5, "max": 2, "exact_seconds": False},
+                "interruptible_inference": False}
+        if "drama3" in _ENGINES:
+            engines["drama3"] = {"model": "fishaudio/drama-3", "revision": os.environ["POLYTTS_DRAMA3_MODEL_REVISION"],
+                "harmony_unit_kind": _unit_name("drama3"),
+                "model_sha256": os.environ["POLYTTS_DRAMA3_MODEL_SHA256"], "quantization": "Q3_K experts/Q8_0 backbone/FP16 audio",
+                "implementation": "audio.cpp community native GGML port", "implementation_revision": os.environ["POLYTTS_DRAMA3_SOURCE_REVISION"],
+                "sample_rate": 44100, "channels": 1, "languages": ["en"], "inline_event_tags": True,
+                "owned_previous_take_history": True, "native_take_artifact": True, "exact_seconds": False,
+                "unconditioned": {"supported": True, "installed_owner_ids": config.get("unconditionedOwnerIds", [])},
+                "interruptible_inference": False, "license": "Fish Audio Community License1.0"}
+        return {"engines": engines, "voices": [{"id": key, "sha256": value["sha256"],
+                "origin": value["origin"]} for key, value in config["voices"].items()]}
+
+    install_managed_tts_jobs(app, config, manager=manager, coordinator=residence,
+        gpu=_gpu_call, busy=_managed_busy, validate=validate, prepare=prepare,
+        generate=generate, capabilities=capabilities, synchronize=torch.cuda.synchronize)
+
+
+_install_owned_jobs()
 
 
 if __name__ == "__main__":

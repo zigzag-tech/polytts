@@ -155,6 +155,241 @@ def _hf_model_missing(model: str, label: str):
     return None
 
 
+class IndexTts25Engine(Engine):
+    """Pinned IndexTTS 2.5 native backend; model residency belongs to PolyTTS."""
+    name = "indextts25"
+    sample_rate = 22050
+
+    def __init__(self):
+        self._model = None
+        self.model_name = "IndexTeam/IndexTTS-2.5"
+
+    @property
+    def loaded(self):
+        return self._model is not None
+
+    def load(self):
+        import sys
+        import torch
+        source = Path(os.environ["POLYTTS_INDEXTTS25_SOURCE"]).resolve(strict=True)
+        models = Path(os.environ["POLYTTS_INDEXTTS25_MODELS"]).resolve(strict=True)
+        if not torch.cuda.is_available():
+            raise RuntimeError("IndexTTS 2.5 requires the configured CUDA device")
+        budget = int(os.environ.get("POLYTTS_INDEXTTS25_BUDGET_BYTES", str(16 * 1024**3)))
+        torch.cuda.set_per_process_memory_fraction(budget / torch.cuda.get_device_properties(0).total_memory, 0)
+        sys.path.insert(0, str(source))
+        from indextts.infer_v2_5 import IndexTTS2
+        self._model = IndexTTS2(cfg_path=str(models / "config.yaml"), model_dir=str(models),
+            device="cuda:0", use_bf16=True, use_cuda_kernel=False, use_deepspeed=False,
+            use_accel=False, use_torch_compile=False, use_qwen_emo=False)
+        torch.cuda.synchronize()
+
+    def unload(self):
+        model, self._model = self._model, None
+        del model
+        gc.collect()
+        _free_cuda()
+
+    def generate_native(self, text, voice_id, voice_dir, meta, language, gen_kwargs):
+        import random
+        import warnings
+        import torch
+        from livestack_node.tts.protocol import validate_request
+        controls = {
+            "durationFactor": gen_kwargs.get("duration_factor", 1.0),
+            "emotionAlpha": gen_kwargs.get("emotion_alpha", 1.0),
+            "intervalSilenceMs": gen_kwargs.get("interval_silence_ms", 200),
+            "maxTextTokensPerSegment": gen_kwargs.get("max_text_tokens_per_segment", 120),
+            "seed": gen_kwargs.get("seed", 0),
+        }
+        if "emotion_vector" in gen_kwargs:
+            controls["emotionVector"] = gen_kwargs["emotion_vector"]
+        validate_request(dict(jobId="validation", ownerId="polytts", text=text,
+            language=language or "en", voiceId=voice_id, referenceSha256="validation", controls=controls))
+        random.seed(controls["seed"])
+        np.random.seed(controls["seed"])
+        torch.manual_seed(controls["seed"])
+        torch.cuda.manual_seed_all(controls["seed"])
+        with warnings.catch_warnings(record=True) as observed:
+            result = self._model.infer(spk_audio_prompt=str(voice_dir / "voice.wav"), text=text,
+                output_path=None, lang=language or "en", duration_factor=controls["durationFactor"],
+                emo_vector=controls.get("emotionVector"), emo_alpha=controls["emotionAlpha"],
+                interval_silence=controls["intervalSilenceMs"],
+                max_text_tokens_per_segment=controls["maxTextTokensPerSegment"],
+                use_random=False, use_emo_text=False, stream_return=False, text_normalization=True)
+        torch.cuda.synchronize()
+        messages = [str(item.message) for item in observed]
+        if any("max_mel_tokens" in item or "generation stopped" in item for item in messages):
+            raise RuntimeError("Truncated IndexTTS 2.5 output refused")
+        if not isinstance(result, tuple) or len(result) != 2:
+            raise RuntimeError("IndexTTS 2.5 returned no native audio")
+        sr, audio = result
+        audio = np.asarray(audio)
+        if audio.ndim == 2 and audio.shape[1] == 1:
+            audio = audio[:, 0]
+        if sr != self.sample_rate or audio.ndim != 1 or audio.dtype != np.int16 or not len(audio):
+            raise RuntimeError("IndexTTS 2.5 native mono PCM16 clock refused")
+        return audio, sr, messages
+
+    def generate(self, text, voice_id, voice_dir, meta, language, gen_kwargs):
+        audio, sr, _ = self.generate_native(text, voice_id, voice_dir, meta, language, gen_kwargs)
+        return audio.astype(np.float32) / 32768.0, sr
+
+
+class NativeSpeechCompletionError(RuntimeError):
+    def __init__(self, reason, native_failure, native_failure_artifact):
+        super().__init__(reason)
+        self.native_failure = native_failure
+        self.native_failure_artifact = native_failure_artifact
+
+
+class Drama3Engine(Engine):
+    """Exact Fish Audio Drama3 via the upstream audio.cpp community GGML port."""
+    name = "drama3"
+    sample_rate = 44100
+
+    def __init__(self):
+        self._session = None
+        self.model_name = "fishaudio/drama-3"
+        self._artifacts = []
+
+    @property
+    def loaded(self):
+        return self._session is not None
+
+    def load(self):
+        import torch
+        from audio_cpp import NativeAudioSession
+        if not torch.cuda.is_available():
+            raise RuntimeError("The configured Drama3 backend requires CUDA")
+        model = Path(os.environ["POLYTTS_DRAMA3_MODEL"]).resolve(strict=True)
+        library = Path(os.environ["POLYTTS_DRAMA3_LIBRARY"]).resolve(strict=True)
+        for path, expected in [(model, os.environ["POLYTTS_DRAMA3_MODEL_SHA256"]),
+                               (library, os.environ["POLYTTS_DRAMA3_LIBRARY_SHA256"])]:
+            digest = hashlib.sha256()
+            with path.open('rb') as stream:
+                for block in iter(lambda: stream.read(8*1024*1024), b''):
+                    digest.update(block)
+            if digest.hexdigest() != expected:
+                raise RuntimeError("Pinned native Drama3 model/library bytes changed")
+        cpu_layers = int(os.environ.get("POLYTTS_DRAMA3_CPU_EXPERT_LAYERS", "8"))
+        context = int(os.environ.get("POLYTTS_DRAMA3_CONTEXT_LENGTH", "2048"))
+        if not 0 <= cpu_layers <= 40 or context not in (2048, 4096, 8192):
+            raise RuntimeError("Closed Drama3 session profile refused")
+        self._session = NativeAudioSession(library, model, family="fish_drama3", task="tts",
+            session_options={"fish_drama3.cpu_expert_layers": cpu_layers,
+                             "fish_drama3.context_length": context}, threads=4)
+        torch.cuda.synchronize()
+
+    def unload(self):
+        if self._session is not None:
+            self._session.close()
+            self._session = None
+        self._artifacts = []
+        gc.collect()
+        _free_cuda()
+
+    @staticmethod
+    def validate_controls(controls):
+        import math
+        required = {"temperature", "topP", "topK", "maxTokens", "seed", "textChunkSize"}
+        if not isinstance(controls, dict) or not required <= controls.keys() or controls.keys() - required - {"history"}:
+            raise ValueError("Closed explicit Drama3 controls required")
+        for key, low, high in [("temperature", 0, 2), ("topP", 0, 1)]:
+            value = controls[key]
+            if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
+                raise ValueError("Native Drama3 sampling bound refused")
+        for key, low, high in [("topK", 1, 4097), ("maxTokens", 32, 2048), ("seed", 0, 2**32-1), ("textChunkSize", 32, 4096)]:
+            if type(controls[key]) is not int or not low <= controls[key] <= high:
+                raise ValueError("Native Drama3 integer control refused")
+        import re
+        history = controls.get("history", [])
+        if not isinstance(history, list) or len(history) > 4:
+            raise ValueError("Bounded explicit retained Drama3 history required")
+        for take in history:
+            if not isinstance(take, dict) or set(take) != {"jobId", "requestSha256", "takeSha256"}:
+                raise ValueError("History requires exact owned job/request/artifact identities")
+            if not isinstance(take["jobId"], str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,100}", take["jobId"]):
+                raise ValueError("Retained history job ID refused")
+            if any(not isinstance(take[key], str) or not re.fullmatch(r"[a-f0-9]{64}", take[key]) for key in ("requestSha256", "takeSha256")):
+                raise ValueError("Exact retained history digests required")
+        return controls
+
+    def generate_native(self, text, voice_id, voice_dir, meta, language, gen_kwargs):
+        import json
+        import torch
+        envelope = gen_kwargs if set(gen_kwargs) == {"controls", "resolvedHistory", "voiceMode"} else None
+        controls = self.validate_controls(envelope["controls"] if envelope else gen_kwargs.get("drama_controls", gen_kwargs))
+        history = envelope["resolvedHistory"] if envelope else []
+        if len(history) != len(controls.get("history", [])):
+            raise ValueError("History requires the actual owned managed-job resolver")
+        voice_mode = envelope["voiceMode"] if envelope else "reference"
+        if voice_mode not in {"reference", "unconditioned"}:
+            raise ValueError("Explicit native voice conditioning mode required")
+        if voice_mode == "unconditioned":
+            if voice_id is not None or voice_dir is not None or meta:
+                raise ValueError("Unconditioned mode refuses reference identity/data")
+            reference, rate = None, None
+        else:
+            reference, rate = sf.read(voice_dir / "voice.wav", dtype="float32")
+        options = {"temperature": controls["temperature"], "top_p": controls["topP"],
+            "top_k": controls["topK"], "max_tokens": controls["maxTokens"], "seed": controls["seed"],
+            "text_chunk_size": controls["textChunkSize"], "text_chunk_mode": "tag_aware"}
+        if voice_mode == "reference":
+            options["reference_text"] = meta["ref_text"]
+        if history:
+            options["previous_takes"] = json.dumps(history, separators=(",", ":"), ensure_ascii=False)
+        audio, rate, artifacts = self._session.run(text, language or "en", reference, rate, options)
+        torch.cuda.synchronize()
+        proofs = [item for item in artifacts if item["id"] == "drama3_generation" and item["kind"] == 8]
+        if len(proofs) != 1:
+            raise RuntimeError("Authoritative native generation metadata missing")
+        proof = json.loads(proofs[0]["payload"])
+        if set(proof) != {"frames", "reached_limit", "wall_ms"} or proof["reached_limit"] is not False:
+            reason = "native_frame_limit" if proof.get("reached_limit") is True else "malformed_native_completion"
+            raise NativeSpeechCompletionError("Native Drama3 " + reason + "; partial audio refused", {
+                "schema": "drama3_failed_completion_v1", "reason": reason, "generation": proof,
+                "generationArtifactSha256": hashlib.sha256(proofs[0]["payload"]).hexdigest(),
+                "generationArtifactBytes": len(proofs[0]["payload"]), "voiceMode": voice_mode,
+                "requestedMaxFramesPerChunk": controls["maxTokens"], "outputAudioFrames": len(audio),
+                "sampleRate": rate, "textSha256": hashlib.sha256(text.encode()).hexdigest(),
+                "partialAudioPublished": False}, proofs[0]["payload"])
+        takes = [item for item in artifacts if item["id"] == "drama3_take" and item["kind"] == 3]
+        if len(takes) != 1:
+            raise RuntimeError("Exact native continuation output missing")
+        take = json.loads(takes[0]["payload"])
+        grid = take.get("vq_codes")
+        if take.get("text") != text or not isinstance(grid, list) or len(grid) != 10 or not isinstance(grid[0], list) or len(grid[0]) != proof["frames"] or any(not isinstance(row, list) or len(row) != len(grid[0]) for row in grid):
+            raise RuntimeError("Native take/generation/source correlation refused")
+        self._artifacts = artifacts
+        return audio, rate, []
+
+    def take_artifacts(self):
+        result, self._artifacts = self._artifacts, []
+        return result
+
+    def generate(self, text, voice_id, voice_dir, meta, language, gen_kwargs):
+        audio, rate, _ = self.generate_native(text, voice_id, voice_dir, meta, language, gen_kwargs)
+        return audio, rate
+
+# The managed native engines (IndexTTS 2.5, Fish Drama3; ported from the drama3 branches
+# 2026-12-04). Offered only where POLYTTS_ENABLED_ENGINES names them: they need a pinned native
+# source and model inventory that most polytts hosts do not have, and `missing()` cannot see it.
+FOOTPRINTS.update({"indextts25": 16 * 1024**3, "drama3": 21 * 1024**3})
+UNIT_ATTRIBUTES["indextts25"] = {"class": "speech", "task": "text_to_speech", "family": "indextts25",
+                                 "model": "IndexTeam/IndexTTS-2.5", "sample_rate": 22050,
+                                 "languages": ["en", "zh", "ja", "es", "ar"], "max_concurrent": 1}
+UNIT_ATTRIBUTES["drama3"] = {"class": "speech", "task": "text_to_speech", "family": "drama3",
+                             "model": "fishaudio/drama-3", "sample_rate": 44100,
+                             "languages": ["en"], "max_concurrent": 1}
+for _name, _rev in (("indextts25", "POLYTTS_INDEXTTS25_REVISION"), ("drama3", "POLYTTS_DRAMA3_MODEL_REVISION")):
+    if os.environ.get(_rev):
+        UNIT_ATTRIBUTES[_name]["revision"] = os.environ[_rev]
+MANAGED_ENGINES = ("indextts25", "drama3")
+
+
+
+
 # ---------------------------------------------------------------------------
 # Qwen3-TTS engine (pytorch)
 # ---------------------------------------------------------------------------
