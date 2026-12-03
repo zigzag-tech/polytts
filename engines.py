@@ -103,6 +103,14 @@ def present_engines(engines: dict) -> tuple[dict, dict]:
     return {n: e for n, e in engines.items() if n not in missing}, missing
 
 
+# What each engine's Harmony unit IS, so the fleet can see and ask for it by capability
+# (livestack unit catalog, placement, vocabulary) rather than only by its node's own API.
+# The single declaration: server.py passes it to each ManagedUnit, and the probe below
+# prints it for a Harmony process node (`units_probe: [python, engines.py, --declare]`).
+UNIT_ATTRIBUTES = {name: {"class": "speech", "task": "text_to_speech", "family": name}
+                   for name in ("qwen", "voxcpm", "cosyvoice", "dots")}
+
+
 def default_engines(models_dir: Path) -> dict:
     """Every engine this server knows, unfiltered. server.py and the
     `python engines.py` presence probe build the same set from here."""
@@ -582,4 +590,8 @@ if __name__ == "__main__":
     present, missing = present_engines(default_engines(Path(__file__).resolve().parent / "models"))
     for name, why in missing.items():
         print(f"[polytts] engine {name} not offered: {why}", file=sys.stderr)
-    print(json.dumps(sorted(present)))
+    if "--declare" in sys.argv[1:]:
+        # The rows themselves, with their attributes (livestack process_node merges them).
+        print(json.dumps([{"kind": n, "attributes": UNIT_ATTRIBUTES[n]} for n in sorted(present)]))
+    else:
+        print(json.dumps(sorted(present)))

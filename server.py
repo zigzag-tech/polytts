@@ -31,7 +31,7 @@ from pydantic import BaseModel
 
 import cache
 import pcm_cache
-from engines import default_engines, pcm16, present_engines
+from engines import UNIT_ATTRIBUTES, default_engines, pcm16, present_engines
 
 RUNTIME = os.environ.get("POLYTTS_RUNTIME", "mlx").lower()
 
@@ -240,6 +240,7 @@ if _MANAGER_PATH:
         # an idle engine outranks live demand. Unset, behaviour is unchanged.
         return ManagedUnit(name, loader, freer,
                            footprint=_FOOTPRINTS.get(name, 0),
+                           attributes=UNIT_ATTRIBUTES.get(name),
                            residency_policy=(getattr(ResidencyPolicy, _DEFAULT_RESIDENCY)
                                              if pin else ResidencyPolicy.UNPINNED))
 
@@ -307,9 +308,11 @@ elif RUNTIME == "mlx":
 
     _MLX_UNITS = {
         "qwen": ManagedUnit("qwen", _qwen_unit_load, _qwen_unit_free,
+                            attributes=UNIT_ATTRIBUTES["qwen"],
                             footprint=3_000_000_000,
                             residency_policy=ResidencyPolicy.UNPINNED),
         "voxcpm": ManagedUnit("voxcpm", _voxcpm_unit_load, _voxcpm_unit_free,
+                            attributes=UNIT_ATTRIBUTES["voxcpm"],
                               footprint=8_000_000_000,
                               residency_policy=ResidencyPolicy.UNPINNED),
     }

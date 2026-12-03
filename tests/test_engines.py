@@ -100,6 +100,22 @@ class EnginePresenceTest(unittest.TestCase):
         self.assertEqual(json.loads(out.stdout), ["voxcpm"])
         self.assertIn("engine dots not offered", out.stderr)
 
+    def test_the_declaring_probe_prints_each_present_unit_with_its_attributes(self):
+        """`--declare`: the rows a Harmony process node merges, so its speech units carry
+        a class the fleet catalog and placement can see (2026-12-03: they had none)."""
+        import json
+        import subprocess
+        root = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as d:
+            self._snapshot(d, "openbmb/VoxCPM2", ["model.safetensors"])
+            env = {**__import__("os").environ, "HF_HUB_CACHE": d, "HF_HUB_OFFLINE": "1",
+                   "COSYVOICE_REPO": d, "POLYTTS_DOTS_MODEL": "dots-studio/dots.tts-mf"}
+            code = "import runpy,sys;sys.argv=sys.argv[1:];runpy.run_path(sys.argv[0],run_name='__main__')"
+            out = subprocess.run([sys.executable, "-c", code, str(root / "engines.py"), "--declare"],
+                                 env=env, capture_output=True, text=True, timeout=60, check=True)
+        self.assertEqual(json.loads(out.stdout), [{"kind": "voxcpm", "attributes": {
+            "class": "speech", "task": "text_to_speech", "family": "voxcpm"}}])
+
 
 class VoxcpmEngineTest(unittest.TestCase):
     def test_load_reclaims_cpu_staging_allocations_and_keeps_model_warm(self):
