@@ -109,6 +109,14 @@ def present_engines(engines: dict) -> tuple[dict, dict]:
 # prints it for a Harmony process node (`units_probe: [python, engines.py, --declare]`).
 UNIT_ATTRIBUTES = {name: {"class": "speech", "task": "text_to_speech", "family": name}
                    for name in ("qwen", "voxcpm", "cosyvoice", "dots")}
+if os.environ.get("POLYTTS_RUNTIME", "mlx").lower() != "mlx":
+    # Where each PyTorch engine's weights are, so a host broker can fetch them to a host
+    # that has polytts but not the model (livestack weight fetch): a Hugging Face model,
+    # or a path relative to this directory (qwen's local checkpoint).
+    UNIT_ATTRIBUTES["qwen"]["weights_path"] = "models/" + {
+        "0.6B": "Qwen3-TTS-12Hz-0.6B-Base"}.get(os.environ.get("POLYTTS_MODEL", "1.7B"),
+                                                 "Qwen3-TTS-12Hz-1.7B-Base")
+    UNIT_ATTRIBUTES["voxcpm"]["model"] = os.environ.get("VOXCPM_MODEL_ID", "openbmb/VoxCPM2")
 
 
 def default_engines(models_dir: Path) -> dict:
