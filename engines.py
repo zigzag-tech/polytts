@@ -110,7 +110,9 @@ def present_engines(engines: dict) -> tuple[dict, dict]:
 # VRAM each PyTorch engine holds (bytes), as server.py declares its units; see server.py for
 # how each figure was measured. The probe prints them so a process node can add a unit row
 # its config does not list (a host whose engine just got its weights).
-FOOTPRINTS = {"qwen": 8_700_000_000, "voxcpm": 5_000_000_000,
+# qwen: 8.97 GiB resident on zz-leaky's RTX 4080 plus its first synthesis's peak, which ran
+# out of memory at 8.7 GB with 0.8 GiB to spare (2026-12-03); 10.5 GB covers both.
+FOOTPRINTS = {"qwen": 10_500_000_000, "voxcpm": 5_000_000_000,
               "cosyvoice": 3_000_000_000, "dots": 8_000_000_000}
 
 UNIT_ATTRIBUTES = {name: {"class": "speech", "task": "text_to_speech", "family": name}
