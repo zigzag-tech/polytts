@@ -31,7 +31,7 @@ from pydantic import BaseModel
 
 import cache
 import pcm_cache
-from engines import UNIT_ATTRIBUTES, default_engines, pcm16, present_engines
+from engines import FOOTPRINTS, UNIT_ATTRIBUTES, default_engines, pcm16, present_engines
 
 RUNTIME = os.environ.get("POLYTTS_RUNTIME", "mlx").lower()
 
@@ -216,8 +216,7 @@ if _MANAGER_PATH:
     # guess OOM'd mid-synthesis at 7.1 GB, and under-reporting is the same defect
     # that disqualified the heavier dots.tts-soar checkpoint beside polyasr.
     # See openspec/changes/add-dots-tts-engine.
-    _FOOTPRINTS = {"qwen": 8_700_000_000, "voxcpm": 5_000_000_000,
-                   "cosyvoice": 3_000_000_000, "dots": 8_000_000_000}
+    _FOOTPRINTS = FOOTPRINTS
 
     _DEFAULT_RESIDENCY = os.environ.get("POLYTTS_DEFAULT_RESIDENCY", "UNPINNED").strip().upper()
 

@@ -107,6 +107,12 @@ def present_engines(engines: dict) -> tuple[dict, dict]:
 # (livestack unit catalog, placement, vocabulary) rather than only by its node's own API.
 # The single declaration: server.py passes it to each ManagedUnit, and the probe below
 # prints it for a Harmony process node (`units_probe: [python, engines.py, --declare]`).
+# VRAM each PyTorch engine holds (bytes), as server.py declares its units; see server.py for
+# how each figure was measured. The probe prints them so a process node can add a unit row
+# its config does not list (a host whose engine just got its weights).
+FOOTPRINTS = {"qwen": 8_700_000_000, "voxcpm": 5_000_000_000,
+              "cosyvoice": 3_000_000_000, "dots": 8_000_000_000}
+
 UNIT_ATTRIBUTES = {name: {"class": "speech", "task": "text_to_speech", "family": name}
                    for name in ("qwen", "voxcpm", "cosyvoice", "dots")}
 if os.environ.get("POLYTTS_RUNTIME", "mlx").lower() != "mlx":
@@ -606,6 +612,9 @@ if __name__ == "__main__":
         print(f"[polytts] engine {name} not offered: {why}", file=sys.stderr)
     if "--declare" in sys.argv[1:]:
         # The rows themselves, with their attributes (livestack process_node merges them).
-        print(json.dumps([{"kind": n, "attributes": UNIT_ATTRIBUTES[n]} for n in sorted(present)]))
+        mlx = os.environ.get("POLYTTS_RUNTIME", "mlx").lower() == "mlx"
+        print(json.dumps([{"kind": n, "attributes": UNIT_ATTRIBUTES[n],
+                           **({} if mlx else {"footprint": {"vram_bytes": FOOTPRINTS[n]}})}
+                          for n in sorted(present)]))
     else:
         print(json.dumps(sorted(present)))

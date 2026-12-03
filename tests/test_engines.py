@@ -117,7 +117,8 @@ class EnginePresenceTest(unittest.TestCase):
                                  env=env, capture_output=True, text=True, timeout=60, check=True)
         self.assertEqual(json.loads(out.stdout), [{"kind": "voxcpm", "attributes": {
             "class": "speech", "task": "text_to_speech", "family": "voxcpm",
-            "model": "openbmb/VoxCPM2"}}])        # where its weights are, for a fetch
+            "model": "openbmb/VoxCPM2"},          # where its weights are, for a fetch
+            "footprint": {"vram_bytes": 5_000_000_000}}])
         # The MLX runtime serves its own qwen and voxcpm; PyTorch file checks do not apply.
         env["POLYTTS_RUNTIME"] = "mlx"
         out = subprocess.run([sys.executable, "-c", code, str(root / "engines.py"), "--declare"],
