@@ -587,7 +587,13 @@ if __name__ == "__main__":
     # missing goes to stderr. Same models dir as server.py's MODELS_DIR.
     import json
     import sys
-    present, missing = present_engines(default_engines(Path(__file__).resolve().parent / "models"))
+    if os.environ.get("POLYTTS_RUNTIME", "mlx").lower() == "mlx":
+        # The MLX runtime (server.py, same default) serves its own native qwen and voxcpm
+        # from MLX model paths; the checks below are for the PyTorch engines and would drop
+        # MLX voxcpm (xc-mac-studio, 2026-12-03).
+        present, missing = ["qwen", "voxcpm"], {}
+    else:
+        present, missing = present_engines(default_engines(Path(__file__).resolve().parent / "models"))
     for name, why in missing.items():
         print(f"[polytts] engine {name} not offered: {why}", file=sys.stderr)
     if "--declare" in sys.argv[1:]:

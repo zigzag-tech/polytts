@@ -92,7 +92,8 @@ class EnginePresenceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             self._snapshot(d, "openbmb/VoxCPM2", ["model.safetensors"])
             env = {**__import__("os").environ, "HF_HUB_CACHE": d, "HF_HUB_OFFLINE": "1",
-                   "COSYVOICE_REPO": d, "POLYTTS_DOTS_MODEL": "dots-studio/dots.tts-mf"}
+                   "COSYVOICE_REPO": d, "POLYTTS_DOTS_MODEL": "dots-studio/dots.tts-mf",
+                   "POLYTTS_RUNTIME": "pytorch"}
             code = ("import runpy,sys;runpy.run_path(sys.argv[1],run_name='__main__');"
                     "assert 'torch' not in sys.modules,'torch imported'")
             out = subprocess.run([sys.executable, "-c", code, str(root / "engines.py")],
@@ -109,12 +110,18 @@ class EnginePresenceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             self._snapshot(d, "openbmb/VoxCPM2", ["model.safetensors"])
             env = {**__import__("os").environ, "HF_HUB_CACHE": d, "HF_HUB_OFFLINE": "1",
-                   "COSYVOICE_REPO": d, "POLYTTS_DOTS_MODEL": "dots-studio/dots.tts-mf"}
+                   "COSYVOICE_REPO": d, "POLYTTS_DOTS_MODEL": "dots-studio/dots.tts-mf",
+                   "POLYTTS_RUNTIME": "pytorch"}
             code = "import runpy,sys;sys.argv=sys.argv[1:];runpy.run_path(sys.argv[0],run_name='__main__')"
             out = subprocess.run([sys.executable, "-c", code, str(root / "engines.py"), "--declare"],
                                  env=env, capture_output=True, text=True, timeout=60, check=True)
         self.assertEqual(json.loads(out.stdout), [{"kind": "voxcpm", "attributes": {
             "class": "speech", "task": "text_to_speech", "family": "voxcpm"}}])
+        # The MLX runtime serves its own qwen and voxcpm; PyTorch file checks do not apply.
+        env["POLYTTS_RUNTIME"] = "mlx"
+        out = subprocess.run([sys.executable, "-c", code, str(root / "engines.py"), "--declare"],
+                             env=env, capture_output=True, text=True, timeout=60, check=True)
+        self.assertEqual([r["kind"] for r in json.loads(out.stdout)], ["qwen", "voxcpm"])
 
 
 class VoxcpmEngineTest(unittest.TestCase):
