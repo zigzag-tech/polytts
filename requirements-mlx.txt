@@ -1,15 +1,9 @@
 # MLX backend (Apple Silicon only)
 #
-# NOT LISTED HERE, BUT REQUIRED: `livestack-node`. server.py's MLX branch does a
-# hard `from livestack_node import ManagedUnit, ResidencyPolicy` — that is the
-# whole point of the MLX path (polytts registers its Metal footprint so a host
-# broker can evict voxcpm under pressure). It is a private package installed
-# from a sibling livestack checkout (`pip install -e ../../livestack/node-py`),
-# so it cannot go in this file: a git+ssh line would make `uv run ./run.sh` fail
-# for anyone without repo access, which is worse than the honest gap.
-#
-# Consequence to know about: an MLX host without it starts, imports, and dies at
-# server.py — repeatedly. See the crash-budget note in README's auto-start
+# `yakgrid` and its compiled `yakgrid_py` planner are installed separately by
+# `setup.sh` (install_yakgrid_residency) from the pinned YakGrid commit, because
+# pip cannot build a native Rust wheel from a plain PyPI version spec.
+mlx>=0.32.4
 # section before assuming a supervisor will bound that.
 mlx>=0.32.4
 # mlx-audio: voxcpm2 MLX model since 0.4.4. 0.6.7 was checked by reading the wheel

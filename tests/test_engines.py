@@ -184,7 +184,7 @@ class LanguageNamingTest(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         try:
             spec.loader.exec_module(module)
-        except Exception as e:                  # torch / livestack_node absent
+        except Exception as e:                  # torch / yakgrid absent
             # Cached only on SUCCESS. Registering the half-built module first
             # meant the second test got it back without the import ever having
             # finished, and failed with `has no attribute` instead of skipping.

@@ -194,7 +194,7 @@ class IndexTts25Engine(Engine):
         import random
         import warnings
         import torch
-        from livestack_node.tts.protocol import validate_request
+        from yakgrid.tts.protocol import validate_request
         controls = {
             "durationFactor": gen_kwargs.get("duration_factor", 1.0),
             "emotionAlpha": gen_kwargs.get("emotion_alpha", 1.0),
