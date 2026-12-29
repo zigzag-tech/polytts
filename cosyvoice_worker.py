@@ -32,6 +32,7 @@ from fastapi.responses import Response, JSONResponse
 from pydantic import BaseModel
 
 from cosyvoice.cli.cosyvoice import AutoModel
+from cosyvoice_model import load_model
 
 SYS_PREFIX = "You are a helpful assistant"
 app = FastAPI(title="CosyVoice sidecar")
@@ -45,7 +46,7 @@ def _ensure_loaded():
         with _lock:
             if _model is None:
                 print(f"[cosyvoice] loading model from {MODEL_DIR} ...", flush=True)
-                _model = AutoModel(model_dir=MODEL_DIR)
+                _model = load_model(AutoModel, MODEL_DIR)
                 print(f"[cosyvoice] loaded. sr={_model.sample_rate}", flush=True)
     return _model
 

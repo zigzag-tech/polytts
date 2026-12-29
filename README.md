@@ -170,6 +170,12 @@ most one model in VRAM at a time** — built for GPUs shared with other workload
   (reasons on stderr) in ~0.2 s without importing torch; a Harmony process node
   runs it as its `units_probe` (livestack `node-py/docs/process-node-units-probe.md`)
   so it never announces a unit that cannot load.
+- **Offline CosyVoice.** Set `COSYVOICE_WETEXT_DIR` on the sidecar to a local
+  `pengzhendong/wetext` snapshot containing the English and Chinese
+  `tn/tagger.fst` and `tn/verbalizer.fst` files. WeText otherwise queries
+  ModelScope on each load, even with a populated cache. Local mode fails
+  the load if CosyVoice cannot initialize its text frontend. Deploy
+  `cosyvoice_model.py` next to `cosyvoice_worker.py`.
 - **Requires Python <3.13** (VoxCPM constraint). The MLX path is unaffected.
 
 ```bash
