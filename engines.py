@@ -112,8 +112,10 @@ def present_engines(engines: dict) -> tuple[dict, dict]:
 # its config does not list (a host whose engine just got its weights).
 # qwen: 8.97 GiB resident on zz-leaky's RTX 4080 plus its first synthesis's peak, which ran
 # out of memory at 8.7 GB with 0.8 GiB to spare (2026-12-03); 10.5 GB covers both.
+# CosyVoice with ONNX on CUDA held 4,860 MiB on an RTX 4080 and reached
+# 4,964 MiB during synthesis. Include room for the next utterance.
 FOOTPRINTS = {"qwen": 10_500_000_000, "voxcpm": 5_000_000_000,
-              "cosyvoice": 3_000_000_000, "dots": 8_000_000_000}
+              "cosyvoice": 6_400_000_000, "dots": 8_000_000_000}
 
 UNIT_ATTRIBUTES = {name: {"class": "speech", "task": "text_to_speech", "family": name}
                    for name in ("qwen", "voxcpm", "cosyvoice", "dots")}

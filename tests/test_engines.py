@@ -76,6 +76,11 @@ class EnginePresenceTest(unittest.TestCase):
             present, _missing = present_engines({"dots": DotsEngine()})
         self.assertEqual(list(present), ["dots"])
 
+    def test_cosyvoice_budget_covers_cuda_sidecar(self):
+        from engines import FOOTPRINTS
+        # 4,964 MiB during the first sentence with ONNX Runtime on CUDA.
+        self.assertGreaterEqual(FOOTPRINTS["cosyvoice"], 4964 * 1024**2)
+
     def test_cosyvoice_follows_the_sidecars_model_dir(self):
         with tempfile.TemporaryDirectory() as d:
             with patch.dict("os.environ", {"COSYVOICE_REPO": d}):
