@@ -11,6 +11,8 @@ import os
 import sys
 import io
 import gc
+import signal
+import socket
 import threading
 
 COSYVOICE_REPO = os.environ.get("COSYVOICE_REPO", "/home/ubuntu/CosyVoice")
@@ -27,24 +29,39 @@ import numpy as np
 import soundfile as sf
 import torch
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response, JSONResponse
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 
 from cosyvoice.cli.cosyvoice import AutoModel
+from cosyvoice_lifecycle import activation_fd, watch_owner
 from cosyvoice_model import load_model
 
 SYS_PREFIX = "You are a helpful assistant"
 app = FastAPI(title="CosyVoice sidecar")
 _model = None
 _lock = threading.Lock()
+_owner_group = os.environ.get("COSYVOICE_OWNER_CGROUP")
+_watching = False
+
+
+def _recycle():
+    # Ending this process also releases the CUDA context outside torch's cache.
+    os.kill(os.getpid(), signal.SIGTERM)
 
 
 def _ensure_loaded():
-    global _model
+    global _model, _watching
     if _model is None:
         with _lock:
             if _model is None:
+                if _owner_group and not _watching:
+                    try:
+                        watch_owner(_owner_group, _recycle)
+                    except (OSError, RuntimeError) as exc:
+                        raise HTTPException(503, "CosyVoice GPU worker unavailable") from exc
+                    _watching = True
                 print(f"[cosyvoice] loading model from {MODEL_DIR} ...", flush=True)
                 _model = load_model(AutoModel, MODEL_DIR)
                 print(f"[cosyvoice] loaded. sr={_model.sample_rate}", flush=True)
@@ -146,6 +163,8 @@ def unload():
         _model = None
     gc.collect()
     torch.cuda.empty_cache()
+    if _owner_group:
+        return JSONResponse({"loaded": False}, background=BackgroundTask(_recycle))
     return {"loaded": False}
 
 
@@ -158,6 +177,8 @@ def health():
 def tts(req: TTSReq):
     try:
         audio, sr = _synth(req)
+    except HTTPException:
+        raise
     except Exception as e:
         return JSONResponse(status_code=500, content={"detail": str(e)})
     buf = io.BytesIO()
@@ -167,4 +188,13 @@ def tts(req: TTSReq):
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="info")
+    fd = activation_fd()
+    if _owner_group and fd is None:
+        raise RuntimeError("COSYVOICE_OWNER_CGROUP requires socket activation")
+    if fd is None:
+        uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="info")
+    else:
+        with socket.socket(fileno=fd) as listener:
+            if listener.getsockname()[0] != "127.0.0.1":
+                raise RuntimeError("CosyVoice requires a loopback listener")
+            uvicorn.Server(uvicorn.Config(app)).run(sockets=[listener])

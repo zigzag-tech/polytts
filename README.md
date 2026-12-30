@@ -175,7 +175,15 @@ most one model in VRAM at a time** — built for GPUs shared with other workload
   `tn/tagger.fst` and `tn/verbalizer.fst` files. WeText otherwise queries
   ModelScope on each load, even with a populated cache. Local mode fails
   the load if CosyVoice cannot initialize its text frontend. Deploy
-  `cosyvoice_model.py` next to `cosyvoice_worker.py`.
+  `cosyvoice_model.py` and `cosyvoice_lifecycle.py` next to `cosyvoice_worker.py`.
+- **Process-managed GPU workers on Linux.** Use a systemd socket with
+  `ListenStream=127.0.0.1:8101` and its matching service. Set
+  `COSYVOICE_OWNER_CGROUP` on that service to the GPU worker's cgroup v2
+  directory. Use the disposable worker group, since the HTTP facade stays
+  alive between jobs. The sidecar checks for a live owner before loading
+  weights and exits on unload or when the group empties. The socket stays
+  available for the next request. Leave this variable unset for a standalone
+  sidecar.
 - **Requires Python <3.13** (VoxCPM constraint). The MLX path is unaffected.
 
 ```bash
