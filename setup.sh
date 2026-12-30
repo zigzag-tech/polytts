@@ -74,38 +74,20 @@ if [[ "$arch" == "arm64" ]] && [[ "$(uname -s)" == "Darwin" ]]; then
 fi
 echo "  Done."
 
-# ── Livestack residency manager (polycore + shared_py) ───────────────────────
-# On the PyTorch/CUDA runtime the server REQUIRES the polycore residency seam and
-# its compiled shared_py planner (server.py: `_MANAGER_PATH = RUNTIME != "mlx"`,
-# which imports `polycore` at module load). Both live in the livestack monorepo.
-# Install them EDITABLE so the venv resolves them by package name at their current
-# location — never a hardcoded path that goes stale when the repo moves. (The old
-# breakage was a hand-written polycore.pth pointing at a since-moved directory.)
-# Skipped under MLX (Apple Silicon), which runs the standalone residency path.
-install_livestack_residency() {
-    if [[ "$arch" == "arm64" ]] && [[ "$(uname -s)" == "Darwin" ]]; then
-        echo "  MLX runtime — standalone residency; polycore not required."
-        return
-    fi
-    local LIVESTACK_DIR="${LIVESTACK_DIR:-$HOME/livestack}"
-    if [[ ! -d "$LIVESTACK_DIR/polycore" ]]; then
-        warn "polycore not found under LIVESTACK_DIR=$LIVESTACK_DIR — point LIVESTACK_DIR at your livestack checkout and re-run. The CUDA server cannot start without it."
-        return
-    fi
-    # Prefer uv (this venv may be uv-managed and lack pip); fall back to venv pip.
+# ── YakGrid residency manager (yakgrid + compiled yakgrid_py planner) ──────────
+# server.py imports ManagedUnit/ModelManager from yakgrid and needs the compiled
+# yakgrid_py Rust planner. Both install as wheels from the pinned YakGrid commit.
+YAKGRID_CORE_SPEC="${YAKGRID_CORE_SPEC:-yakgrid @ git+ssh://git@github.com/zigzag-tech/yakgrid.git@5499bed0a0663028d3674d4d9f5d8867bd9420b7#subdirectory=python}"
+YAKGRID_NATIVE_SPEC="${YAKGRID_NATIVE_SPEC:-yakgrid-py @ git+ssh://git@github.com/zigzag-tech/yakgrid.git@5499bed0a0663028d3674d4d9f5d8867bd9420b7#subdirectory=crates/py-residency}"
+install_yakgrid_residency() {
     local INSTALL=("$VENV_PIP" install)
     command -v uv &>/dev/null && INSTALL=(uv pip install --python "$VENV_PYTHON")
-    info "Installing livestack residency (editable) from $LIVESTACK_DIR…"
-    "${INSTALL[@]}" -e "$LIVESTACK_DIR/polycore" --no-deps
-    [[ -d "$LIVESTACK_DIR/node-py" ]] && "${INSTALL[@]}" -e "$LIVESTACK_DIR/node-py" --no-deps
-    # shared_py is a Rust/pyo3 extension — build it into THIS venv with maturin.
+    info "Installing pinned YakGrid runtime and native planner…"
     "${INSTALL[@]}" maturin
-    ( cd "$LIVESTACK_DIR/shared-py" \
-        && env -u CONDA_PREFIX VIRTUAL_ENV="$SCRIPT_DIR/venv" PYO3_PYTHON="$VENV_PYTHON" \
-           "$VENV_PYTHON" -m maturin develop --release )
-    "$VENV_PYTHON" -c "import polycore, shared_py; print('  polycore + shared_py OK')"
+    "${INSTALL[@]}" "$YAKGRID_CORE_SPEC" "$YAKGRID_NATIVE_SPEC"
+    "$VENV_PYTHON" -c "import yakgrid_py, yakgrid.models.manager; print('  yakgrid + yakgrid_py OK')"
 }
-install_livestack_residency
+install_yakgrid_residency
 
 # ── Download models ──────────────────────────────────────────────────────────
 info "Downloading PyTorch models (used for both MPS and CUDA)…"

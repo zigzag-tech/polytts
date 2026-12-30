@@ -103,7 +103,7 @@ async def owned_inference_only(request, call_next):
         return JSONResponse({"detail": "This managed instance requires an owned Harmony TTS job"}, status_code=403)
     return await call_next(request)
 
-from livestack_node import counting
+from yakgrid import counting
 _managed_busy = counting()
 
 # Filled at startup
@@ -178,7 +178,7 @@ def _inventory() -> dict:
 # 12.6 GB of free card.
 HOST_ID = os.environ.get("POLYTTS_HOST_ID", os.environ.get("HOST_ID", "zz-tower0"))
 if _MANAGER_PATH:
-    from livestack_node import ManagedUnit, ResidencyPolicy, free_cuda
+    from yakgrid import ManagedUnit, ResidencyPolicy, free_cuda
 
     # A PyTorch runtime with no accelerator is not a slow TTS server; it is a
     # broken one that nothing downstream can detect.
@@ -289,7 +289,7 @@ if _MANAGER_PATH:
         return _gpu_executor.submit(fn).result()
 
     try:
-        from livestack_node import attach
+        from yakgrid import attach
         # `port` is what lets this node report for duty to the host broker on
         # its own — no LIVESTACK_PEERS entry, no broker restart. It is the one
         # fact the broker cannot infer (a POST shows it our source address, not
@@ -320,7 +320,7 @@ if _MANAGER_PATH:
 # Both engines are unpinned. Synthesis reacquires the owning unit on the GPU
 # executor; voice prompts are built lazily and dropped with the Qwen model.
 elif RUNTIME == "mlx":
-    from livestack_node import ManagedUnit, ResidencyPolicy
+    from yakgrid import ManagedUnit, ResidencyPolicy
 
     def _qwen_unit_load():
         _load_mlx()
@@ -357,7 +357,7 @@ elif RUNTIME == "mlx":
         return _gpu_executor.submit(fn).result()
 
     try:
-        from livestack_node import attach
+        from yakgrid import attach
         manager, residence = attach(app, host_id=HOST_ID, kind="polytts",
                                     units=_MLX_UNITS, idle_seconds=IDLE_EVICT_SECONDS,
                                     coload=True, gpu_call=_gpu_call, port=PORT,
@@ -1627,16 +1627,16 @@ def _install_owned_jobs():
         return
     if not _MANAGER_PATH or residence is None:
         raise RuntimeError("Managed speech requires the actual Harmony coordinator")
-    from livestack_node.tts.jobs import install_managed_tts_jobs, read_owned_speech_take
-    from livestack_node.tts.protocol import validate_request, validate_base_request
+    from yakgrid.tts.jobs import install_managed_tts_jobs, read_owned_speech_take
+    from yakgrid.tts.protocol import validate_request, validate_base_request
     config = json.loads(Path(configuration).read_text())
     import torch
     actual_uuid = str(torch.cuda.get_device_properties(0).uuid).removeprefix("GPU-")
     if config["cudaVisibleDevice"] == "assigned":
-        # Card-agnostic installation (livestack f5804ac7, livestack_node.installation): the
+        # Card-agnostic installation (livestack f5804ac7, yakgrid.installation): the
         # card is the one Harmony's process node assigned at start, and the digest covers
         # everything but the device identity, so it runs on either of two identical cards.
-        from livestack_node.installation import bind_device
+        from yakgrid.installation import bind_device
         bind_device(config, os.environ.get("CUDA_VISIBLE_DEVICES"), actual_uuid)
     elif actual_uuid != config["cudaVisibleDevice"].removeprefix("GPU-"):
         raise RuntimeError("Actual physical CUDA device differs from installed configuration")
