@@ -879,12 +879,17 @@ def _voxcpm_mlx_sr() -> int:
 
 
 def _voxcpm_mlx_kwargs(voice: dict) -> dict:
-    return dict(
+    kwargs = dict(
         ref_audio=str(voice["dir"] / "voice.wav"),
         ref_text=voice["ref_text"],
         inference_timesteps=MLX_VOXCPM_STEPS,
         cfg_value=MLX_VOXCPM_CFG,
     )
+    # MLX VoxCPM2 uses ref_audio for timbre and a separate prompt for tone.
+    seed = voice["dir"] / "seed.wav"
+    if seed.is_file() and voice["meta"].get("seed_text"):
+        kwargs.update(prompt_audio=str(seed), prompt_text=voice["meta"]["seed_text"])
+    return kwargs
 
 
 def _generate_voxcpm_mlx(text: str, voice: dict, chunks=None) -> bytes:
@@ -1078,7 +1083,7 @@ async def upload_voice(
 
     Qwen voices = reference clip (timbre). VoxCPM voices may additionally carry
     a tone *seed* (``seed_audio`` + ``seed_text``) so every generation continues
-    that locked tone. ``engine``/``seed_*`` are ignored on the MLX path.
+    that locked tone on both MLX and the manager path.
     """
     audio_bytes = await audio.read()
     if not audio_bytes:

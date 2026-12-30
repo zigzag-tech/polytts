@@ -169,16 +169,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class LanguageNamingTest(unittest.TestCase):
-    """An ISO code must mean the same thing on every endpoint.
-
-    `/tts` took `language` raw while the streaming path mapped it through
-    `_lang_name`, so `en` — what the phone sends, and what anything speaking
-    BCP-47 sends — reached the engine unmapped: `Unsupported languages:
-    ['en']. Supported: ['auto', 'chinese', 'english', ...]`, a 500 on the
-    first English synthesis this fleet ever asked for.
-    """
-
+class _ServerTestCase(unittest.TestCase):
     def _server(self):
         import importlib.util, os, sys
         from pathlib import Path
@@ -197,6 +188,41 @@ class LanguageNamingTest(unittest.TestCase):
             raise unittest.SkipTest(f"server not importable here: {e}")
         sys.modules["polytts_server_under_test"] = module
         return module
+
+
+class VoxcpmMLXTest(_ServerTestCase):
+    def test_tone_seed_is_a_continuation_separate_from_timbre(self):
+        server = self._server()
+        with tempfile.TemporaryDirectory() as d:
+            voice = {"dir": Path(d), "ref_text": "reference", "meta": {"seed_text": "tone"}}
+            seed = Path(d) / "seed.wav"
+            seed.touch()
+            args = server._voxcpm_mlx_kwargs(voice)
+            self.assertEqual(args["ref_audio"], str(Path(d) / "voice.wav"))
+            self.assertEqual(args.get("prompt_audio"), str(seed))
+            self.assertEqual(args.get("prompt_text"), "tone")
+
+    def test_incomplete_seed_keeps_reference_cloning(self):
+        server = self._server()
+        for audio, text in [(False, None), (False, "tone"), (True, "")]:
+            with self.subTest(audio=audio, text=text), tempfile.TemporaryDirectory() as d:
+                if audio:
+                    (Path(d) / "seed.wav").touch()
+                voice = {"dir": Path(d), "ref_text": "reference", "meta": {"seed_text": text}}
+                args = server._voxcpm_mlx_kwargs(voice)
+                self.assertNotIn("prompt_audio", args)
+                self.assertNotIn("prompt_text", args)
+
+
+class LanguageNamingTest(_ServerTestCase):
+    """An ISO code must mean the same thing on every endpoint.
+
+    `/tts` took `language` raw while the streaming path mapped it through
+    `_lang_name`, so `en` — what the phone sends, and what anything speaking
+    BCP-47 sends — reached the engine unmapped: `Unsupported languages:
+    ['en']. Supported: ['auto', 'chinese', 'english', ...]`, a 500 on the
+    first English synthesis this fleet ever asked for.
+    """
 
     def test_iso_codes_become_the_names_the_engine_knows(self):
         srv = self._server()
