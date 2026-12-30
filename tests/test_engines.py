@@ -17,8 +17,9 @@ class EnginePresenceTest(unittest.TestCase):
 
     def test_qwen_with_no_model_dir_is_not_advertised(self):
         with tempfile.TemporaryDirectory() as d:
-            present, missing = present_engines(
-                {"qwen": QwenEngine(Path(d) / "models"), "voxcpm": VoxcpmEngine()})
+            self._snapshot(d, "openbmb/VoxCPM2", ["config.json", "model.safetensors"])
+            present, missing = self._present(
+                {"qwen": QwenEngine(Path(d) / "models"), "voxcpm": VoxcpmEngine()}, d)
         self.assertEqual(list(present), ["voxcpm"])
         self.assertIn("Qwen model not found", missing["qwen"])
 
