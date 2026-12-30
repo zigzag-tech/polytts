@@ -24,7 +24,7 @@ resolve_python() {
     # an absent one, and the two must not share a fallback. Falling through here
     # picks a system python that has none of the venv's packages — so the deps
     # check below "fails", uv bootstraps an environment that cannot contain the
-    # private livestack-node, and the server import-crashes forever. The venv is
+    # private yakgrid, and the server import-crashes forever. The venv is
     # right there with 1.4 GB of packages in it; the symlink is what died.
     # Seen on xc-mac-studio: venv/bin/python -> python3.13 -> a uv-managed
     # CPython that uv later removed. Dangling symlink, silent downgrade,
