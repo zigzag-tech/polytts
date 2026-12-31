@@ -100,7 +100,7 @@ app = FastAPI(title="PolyTTS Server")
 @app.middleware("http")
 async def owned_inference_only(request, call_next):
     if os.environ.get("POLYTTS_MANAGED_JOBS_CONFIG") and request.url.path.rstrip("/") in {"/tts", "/tts/stream"}:
-        return JSONResponse({"detail": "This managed instance requires an owned Harmony TTS job"}, status_code=403)
+        return JSONResponse({"detail": "This managed instance requires an owned YakGrid TTS job"}, status_code=403)
     return await call_next(request)
 
 from yakgrid import counting
@@ -140,7 +140,7 @@ _gpu_executor = concurrent.futures.ThreadPoolExecutor(
 def _inventory() -> dict:
     """What this server HAS, for the fleet broker: the voice ids it can serve.
 
-    Published so a caller can ask Harmony for "a polytts in North America that
+    Published so a caller can ask YakGrid for "a polytts in North America that
     has voice X" in one request. Without it, placement knows only that both
     North American nodes serve `polytts`, sends the synthesis to the nearer
     one, and gets `404 Unknown voice_id` because the voice was cloned on the
@@ -192,7 +192,7 @@ if _MANAGER_PATH:
     # and each one took an order of magnitude longer than it should have. The
     # only symptom was a field in /health that nobody reads.
     #
-    # Harmony loads and unloads MODELS; it cannot repair a PROCESS that has
+    # YakGrid loads and unloads MODELS; it cannot repair a PROCESS that has
     # decided there is no GPU. Refusing to start is what makes that visible, at
     # the one moment somebody is watching — a failed unit — instead of at the
     # worst one, which is never.
@@ -310,7 +310,7 @@ if _MANAGER_PATH:
                                              else None),
                                     device_id=os.environ.get("POLYTTS_DEVICE_ID"))
     except ImportError as exc:
-        raise RuntimeError("PolyTTS requires Livestack Harmony; refusing standalone GPU residency") from exc
+        raise RuntimeError("PolyTTS requires Livestack YakGrid; refusing standalone GPU residency") from exc
 
 # MLX runtime: the native-MLX models (qwen `model`, voxcpm `_voxcpm_mlx`) are held
 # as globals and served by a separate native path (NOT engines.py, the PyTorch
@@ -371,7 +371,7 @@ elif RUNTIME == "mlx":
                                     # thread" -> SIGABRT, launchd restart loop).
                                     preload=(lambda: _gpu_call(_warm_mlx)) if WARM_ON_START else None)
     except ImportError as exc:
-        raise RuntimeError("PolyTTS requires Livestack Harmony; refusing standalone GPU residency") from exc
+        raise RuntimeError("PolyTTS requires Livestack YakGrid; refusing standalone GPU residency") from exc
 
 # ---------------------------------------------------------------------------
 # Admission control — bound concurrent in-flight streaming syntheses so a burst
@@ -716,7 +716,7 @@ def _register_voice_mlx(voice_id: str, wav_path: str, ref_text: str):
 def _ensure_qwen_mlx():
     """Acquire Qwen on demand on the GPU executor, including after eviction."""
     if manager is None:
-        raise RuntimeError("MLX synthesis requires Livestack Harmony")
+        raise RuntimeError("MLX synthesis requires Livestack YakGrid")
     return manager.ensure("qwen")
 
 
@@ -1631,7 +1631,7 @@ def _install_owned_jobs():
     if not configuration:
         return
     if not _MANAGER_PATH or residence is None:
-        raise RuntimeError("Managed speech requires the actual Harmony coordinator")
+        raise RuntimeError("Managed speech requires the actual YakGrid coordinator")
     from yakgrid.tts.jobs import install_managed_tts_jobs, read_owned_speech_take
     from yakgrid.tts.protocol import validate_request, validate_base_request
     config = json.loads(Path(configuration).read_text())
@@ -1639,7 +1639,7 @@ def _install_owned_jobs():
     actual_uuid = str(torch.cuda.get_device_properties(0).uuid).removeprefix("GPU-")
     if config["cudaVisibleDevice"] == "assigned":
         # Card-agnostic installation (livestack f5804ac7, yakgrid.installation): the
-        # card is the one Harmony's process node assigned at start, and the digest covers
+        # card is the one YakGrid's process node assigned at start, and the digest covers
         # everything but the device identity, so it runs on either of two identical cards.
         from yakgrid.installation import bind_device
         bind_device(config, os.environ.get("CUDA_VISIBLE_DEVICES"), actual_uuid)
@@ -1775,7 +1775,7 @@ def _install_owned_jobs():
                 "interruptible_inference": False}
         if "drama3" in _ENGINES:
             engines["drama3"] = {"model": "fishaudio/drama-3", "revision": os.environ["POLYTTS_DRAMA3_MODEL_REVISION"],
-                "harmony_unit_kind": _unit_name("drama3"),
+                "yakgrid_unit_kind": _unit_name("drama3"),
                 "model_sha256": os.environ["POLYTTS_DRAMA3_MODEL_SHA256"], "quantization": "Q3_K experts/Q8_0 backbone/FP16 audio",
                 "implementation": "audio.cpp community native GGML port", "implementation_revision": os.environ["POLYTTS_DRAMA3_SOURCE_REVISION"],
                 "sample_rate": 44100, "channels": 1, "languages": ["en"], "inline_event_tags": True,

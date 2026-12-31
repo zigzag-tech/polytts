@@ -167,7 +167,7 @@ most one model in VRAM at a time** — built for GPUs shared with other workload
   voxcpm/dots: a local dir or the Hugging Face cache, `local_files_only`;
   cosyvoice: `COSYVOICE_MODEL_DIR`), and a missing one is not a unit (503 if
   asked for). `python engines.py` prints the present engines as a JSON list
-  (reasons on stderr) in ~0.2 s without importing torch; a Harmony process node
+  (reasons on stderr) in ~0.2 s without importing torch; a YakGrid process node
   runs it as its `units_probe` (livestack `node-py/docs/process-node-units-probe.md`)
   so it never announces a unit that cannot load.
 - **Offline CosyVoice.** Set `COSYVOICE_WETEXT_DIR` on the sidecar to a local
@@ -202,7 +202,7 @@ POLYTTS_RUNTIME=pytorch POLYTTS_IDLE_EVICT_SECONDS=120 ./run.sh
 | `POLYTTS_IDLE_EVICT_SECONDS` | `120` | Manager path: evict the resident model after this many idle seconds |
 | `POLYTTS_DEFAULT_ENGINE` | `qwen` | Manager path: engine for voices/requests that don't specify one |
 | `POLYTTS_DEFAULT_RESIDENCY` | `UNPINNED` | Manager path: residency for the default engine. "Keep TTS hot" is a claim about a MACHINE — on a box whose GPUs also serve LLMs, a pinned 5 GB engine can be why a model that IS being asked for has nowhere to go |
-| `POLYTTS_WARM_ON_START` | off | Load the default engine at startup. Off by default: Harmony loads it on first demand. PolyTTS refuses to start without `yakgrid` (Harmony) rather than hold the GPU standalone |
+| `POLYTTS_WARM_ON_START` | off | Load the default engine at startup. Off by default: YakGrid loads it on first demand. PolyTTS refuses to start without `yakgrid` (YakGrid) rather than hold the GPU standalone |
 | `POLYTTS_COLOAD` | off | Let two engines hold the card at once. Off suits the smallest host; set it where the card can take it. **It matters the moment one feed speaks two languages**: Chinese runs on VoxCPM and English on Qwen, so exclusive residency swaps an engine on every language change. Measured on xc-tower-ubuntu 2026-09-19, the same English sentence took 30–45 s through the resident Qwen engine and 70–82 s through a VoxCPM voice, the difference being the swap back. VoxCPM ~5.5 GB + Qwen 1.7B ~4 GB fits 12.6 GB of free card |
 | `VOXCPM_MODEL_ID` | `openbmb/VoxCPM2` | HuggingFace model ID for the VoxCPM engine |
 | `VOXCPM_CFG_VALUE` | `3.3` | VoxCPM guidance scale |
@@ -331,25 +331,25 @@ not in them — so an MLX host with no venv will import-fail on every start. If
 you see `ModuleNotFoundError: No module named 'yakgrid'`, the venv is
 missing, not the dependency.
 
-### Who is asking — `X-Harmony-Owner`
+### Who is asking — `X-YakGrid-Owner`
 
 A hub that authenticated a caller relays who they are on every engine request:
 
-    X-Harmony-Owner: benchday:acct_b
+    X-YakGrid-Owner: benchday:acct_b
 
-The header name and its semantics are owned by `livestack/HARMONY.md` → "Who
+The header name and its semantics are owned by `livestack/YAKGRID.md` → "Who
 is asking": the header is an **assertion, not a credential** — the fleet
 broker resolves the owner against the engine's own delegating token, so a
 caller cannot name an owner the engine's principal was not granted. Absent
 header means the engine charges the request to its own identity, and the
 ledger marks the admission `owner_asserted: false`.
 
-polytts is a passive Harmony node today: its identity-bearing surface is the
+polytts is a passive YakGrid node today: its identity-bearing surface is the
 `/livestack` lease (`owner_id`), which a hub-fronted caller sets to the
 asserted owner, and this process holds no inbound-header → admission path of
 its own. When a hub fronts this engine through an admitting surface, the
-engine forwards `X-Harmony-Owner` as the owner at that call, exactly as
-harmony-llm does (see `yakgrid/python/examples/harmony-llm/server.py`).
+engine forwards `X-YakGrid-Owner` as the owner at that call, exactly as
+yakgrid-llm does (see `yakgrid/python/examples/yakgrid-llm/server.py`).
 
 ## Voices
 

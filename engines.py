@@ -103,10 +103,10 @@ def present_engines(engines: dict) -> tuple[dict, dict]:
     return {n: e for n, e in engines.items() if n not in missing}, missing
 
 
-# What each engine's Harmony unit IS, so the fleet can see and ask for it by capability
+# What each engine's YakGrid unit IS, so the fleet can see and ask for it by capability
 # (livestack unit catalog, placement, vocabulary) rather than only by its node's own API.
 # The single declaration: server.py passes it to each ManagedUnit, and the probe below
-# prints it for a Harmony process node (`units_probe: [python, engines.py, --declare]`).
+# prints it for a YakGrid process node (`units_probe: [python, engines.py, --declare]`).
 # VRAM each PyTorch engine holds (bytes), as server.py declares its units; see server.py for
 # how each figure was measured. The probe prints them so a process node can add a unit row
 # its config does not list (a host whose engine just got its weights).
@@ -834,7 +834,7 @@ class ModelManager:
 
 if __name__ == "__main__":
     # Presence probe: print the engines that can load on this host as a JSON
-    # list, without starting the server or importing torch. A Harmony process
+    # list, without starting the server or importing torch. A YakGrid process
     # node runs this before it announces (livestack `units_probe`) so it never
     # offers a unit whose model files are absent. Why each other engine is
     # missing goes to stderr. Same models dir as server.py's MODELS_DIR.
