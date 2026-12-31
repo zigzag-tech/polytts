@@ -108,7 +108,7 @@ class EnginePresenceTest(unittest.TestCase):
         self.assertIn("engine dots not offered", out.stderr)
 
     def test_the_declaring_probe_prints_each_present_unit_with_its_attributes(self):
-        """`--declare`: the rows a Harmony process node merges, so its speech units carry
+        """`--declare`: the rows a YakGrid process node merges, so its speech units carry
         a class the fleet catalog and placement can see (2026-12-03: they had none)."""
         import json
         import subprocess
